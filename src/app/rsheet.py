@@ -26,9 +26,8 @@ class RSection:
         self.MAX_ROWS = 40
         self.dataframe = pd.read_excel(excel_file, sheet_name=["Border", "D", "E", "F"])
         ################ RACK sections #############
-        self.rack = RackMountingSheet(self.dataframe, self.bordervalues, sheet)
         self.idf_signal = IDFSignalsSheet(
-            self.dataframe["D"], self.bordervalues, self.rack.next_sheet
+            self.dataframe["D"], self.bordervalues, sheet + 1
         )
         self.idf_points = IDFPointsSheet(
             self.dataframe["E"], self.bordervalues, self.idf_signal.next_sheet
@@ -41,6 +40,9 @@ class RSection:
         )
         self.op_counter = OPCountersSheet(
             self.dataframe["F"], self.bordervalues, self.op_point.next_sheet
+        )
+        self.rack = RackMountingSheet(
+            self.dataframe, self.bordervalues, sheet, len(self.op_signal.df)
         )
         ####################### CABINET Section #####################
         self.power = PowerRackSheet(
@@ -102,37 +104,202 @@ class RSection:
 # First sheet/sheets of Rsection, showing front of rack containing all the columns
 ######################################
 class RackMountingSheet:
-    def __init__(self, dataframe, bordervalues, sheet):
+    def __init__(self, dataframe, bordervalues, sheet, signalcount):
         self.MAX_TERMINALS = 300
         self.dataframe = dataframe
         self.bordervalues = bordervalues
         self.sheet = sheet
-        self.df = self.build_df()
-        self.df_split = self.split_df()
+        self.df = self.build_df(signalcount)
         self.blocks = self.build_blocks()
         self.next_sheet = self.sheet
 
-    def build_df(self):
-        idf_dfs = []
-        op_dfs = []
-        idfcount = {}
+    def build_df(self, signalcount):
+        signal_idfcount = {}
+        point_idfcount = {}
         opcount = {}
         dfs = pd.concat(list(self.dataframe.values()), ignore_index=True)
-        breakpoint()
-
-        return
-
-    def split_df(self):
-        pass
+        columns = ["A", "B", "C", "D", "E", "F"]
+        for c in columns:
+            signal_idfcount[c] = (
+                self.dataframe["D"][["IDFRow", "IDFRow2"]]
+                .apply(lambda col: col.str.contains(c, na=False))
+                .sum()
+                .sum()
+            )
+            point_idfcount[c] = (
+                self.dataframe["E"][["IDFRow"]]
+                .apply(lambda col: col.str.contains(c, na=False))
+                .sum()
+                .sum()
+            )
+            if self.dataframe["D"]["OPRow"].iloc[0] == c:
+                opcount[c] = signalcount
+            elif self.dataframe["E"]["OPRow"].iloc[0] == c:
+                opcount[c] = (
+                    self.dataframe["E"][["OPRow"]]
+                    .apply(lambda col: col.str.contains(c, na=False))
+                    .sum()
+                    .sum()
+                    * 4
+                )
+            elif self.dataframe["F"]["OPRow"].iloc[0] == c:
+                opcount[c] = (
+                    self.dataframe["F"][["OPRow"]]
+                    .apply(lambda col: col.str.contains(c, na=False))
+                    .sum()
+                    .sum()
+                    * 4
+                )
+            else:
+                opcount[c] = 0
+        return signal_idfcount, point_idfcount, opcount
 
     def build_blocks(self):
         # Iterate through list to isolate dataframe to a sheet
         blocks = []
-        for sheetindex, dataframe in enumerate(self.df_split, start=1):
-            blockdatalist = []
-            self.bordervalues["BORDER_SHEET"] = f"R{self.sheet:03d}"
-            blockdatalist.append(["PSP_BORDER_BLOCK", (0, 0), self.bordervalues.copy()])
-            self.sheet += 1
+        blockdatalist = []
+        self.bordervalues["BORDER_SHEET"] = f"R{self.sheet:03d}"
+        blockdatalist.append(["PSP_BORDER_BLOCK", (0, 0), self.bordervalues.copy()])
+
+        blockdatalist.append(
+            [
+                "BORDER_INDEX_NAME",
+                (0, 0),
+                {
+                    "BORDER_INDEX_NAME": f"IDF/OP {self.dataframe['D']['IDFRack'].iloc[0]} - LAYOUT (MOUNTING PLACE)"
+                },
+            ]
+        )
+        blockdatalist.append(
+            [
+                "RACK_BASE",
+                (0, 0),
+                {
+                    "RACK_BASE_HEAD": f"FRONT OF IDF/OP {self.dataframe['D']['IDFRack'].iloc[0]}"
+                },
+            ]
+        )
+
+        columns = ["A", "B", "C", "D", "E", "F"]
+        # signal_idfcount
+        for key, value in self.df[0].items():
+            if value == 0:
+                continue
+            lasti = 0
+            for i in range(value):
+                blockdatalist.append(
+                    [
+                        "RACK_IDF_SIGNAL",
+                        (0 + 18 * columns.index(key), lasti),
+                        {"RACK_IDF_SIGNAL": f"{key}{i + 1}"},
+                    ]
+                )
+                lasti -= 12
+            blockdatalist.append(
+                [
+                    "RACK_IDF_SIGNAL_TERMINALS_END",
+                    (0 + 18 * columns.index(key), lasti),
+                    {},
+                ]
+            )
+            lasti -= 1.5
+            while lasti > -205:
+                blockdatalist.append(
+                    ["RACK_IDF_SIGNAL_RAIL", (0 + 18 * columns.index(key), lasti), {}]
+                )
+                lasti -= 12
+
+        # point_idfcount
+        for key, value in self.df[1].items():
+            if value == 0:
+                continue
+            lasti = 0
+            for i in range(value):
+                blockdatalist.append(
+                    [
+                        "RACK_IDF_POINT",
+                        (0 + 18 * columns.index(key), lasti),
+                        {
+                            "RACK_IDF_POINT_1": f"{key}{1 + i * 2}",
+                            "RACK_IDF_POINT_2": f"{key}{2 + i * 2}",
+                        },
+                    ]
+                )
+                lasti -= 15
+            blockdatalist.append(
+                [
+                    "RACK_IDF_POINT_TERMINALS_END",
+                    (0 + 18 * columns.index(key), 0 - 15 * value),
+                    {},
+                ]
+            )
+            lasti -= 1.5
+            while lasti > -205:
+                blockdatalist.append(
+                    ["RACK_IDF_POINT_RAIL", (0 + 18 * columns.index(key), lasti), {}]
+                )
+                lasti -= 16.5
+
+        # opcount
+        for key, value in self.df[2].items():
+            if value == 0:
+                continue
+            count = max(18, value // 4)
+            mid: int = (
+                int((count - 3)) // 2 if (count - 3) % 2 == 0 else int((count - 2) // 2)
+            )
+            # Start block
+            lasti = 0
+            blockdatalist.append(
+                ["RACK_OP_TERMINAL_START", (0 + 18 * columns.index(key), lasti), {}]
+            )
+            # Middle first part
+            for i in range(mid):
+                lasti = lasti - 2.5
+                blockdatalist.append(
+                    [
+                        "RACK_OP_TERMINAL_MIDDLE",
+                        (0 + 18 * columns.index(key), lasti),
+                        {},
+                    ]
+                )
+            # Middle
+            lasti = lasti - 2.5
+            blockdatalist.append(
+                [
+                    "RACK_OP_TERMINAL_MIDDLE_TEXT",
+                    (0 + 18 * columns.index(key), lasti),
+                    {"TERMINALS": f"TERMINAL 1 TO TERMINAL {value}"},
+                ]
+            )
+            # Middle second part
+            for i in range(mid):
+                lasti = lasti - 2.5
+                blockdatalist.append(
+                    [
+                        "RACK_OP_TERMINAL_MIDDLE",
+                        (0 + 18 * columns.index(key), lasti),
+                        {},
+                    ]
+                )
+            # End block
+            lasti -= 2.5
+            blockdatalist.append(
+                [
+                    "RACK_OP_TERMINAL_END",
+                    (0 + 18 * columns.index(key), lasti),
+                    {},
+                ]
+            )
+            lasti -= 2.5
+            while lasti > -215:
+                blockdatalist.append(
+                    ["RACK_OP_RAIL", (0 + 18 * columns.index(key), lasti), {}]
+                )
+                lasti -= 2.5
+
+        blocks.append(blockdatalist)
+        self.sheet += 1
         return blocks
 
 
@@ -2116,6 +2283,7 @@ if __name__ == "__main__":
     print(f"Rsection dataframes generated: {e - s:0.2f}s")
 
     r_subsections = [
+        r_section.rack,
         r_section.idf_signal,
         r_section.idf_points,
         r_section.op_signal,
