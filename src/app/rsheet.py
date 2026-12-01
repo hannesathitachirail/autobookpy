@@ -1,9 +1,12 @@
 from itertools import groupby
 from re import split
 
+
 import ezdxf as ez
+from ezdxf import blkrefs
+from io import StringIO
+
 import pandas as pd
-import copy
 import numpy as np
 from pathlib import Path
 import time
@@ -1724,13 +1727,123 @@ class StripRackSheet:
 ###############################################################################
 class AxleCabinetSheet:
     def __init__(self, dataframe, bordervalues, sheet):
+        self.MAX_TERMINALS = 300
         self.dataframe = dataframe
         self.bordervalues = bordervalues
         self.sheet = sheet
-        # self.dfs = self.build_dfs()
-        # self.df_split = self.split_df()
-        # self.blocks = self.build_blocks()
-        self.next_sheet = self.sheet + 1
+        self.df = self.build_df()
+        self.blocks = self.build_blocks()
+        self.next_sheet = self.sheet
+
+    def build_df(self):
+        fadc_count = len(
+            [
+                group
+                for _, group in self.dataframe.groupby(self.dataframe["FADC"].str[0])
+            ]
+        )
+        axle_count = len(self.dataframe)
+
+        return axle_count, fadc_count
+
+    def build_blocks(self):
+        # Iterate through list to isolate dataframe to a sheet
+        blocks = []
+        blockdatalist = []
+        self.bordervalues["BORDER_SHEET"] = f"R{self.sheet:03d}"
+        blockdatalist.append(["PSP_BORDER_BLOCK", (0, 0), self.bordervalues.copy()])
+        blockdatalist.append(
+            [
+                "BORDER_INDEX_NAME",
+                (0, 0),
+                {
+                    "BORDER_INDEX_NAME": "AXLE COUNTER CABINET LAYOUT",
+                },
+            ]
+        )
+        blockdatalist.append(
+            [
+                "AXLE_RACK_BASE",
+                (0, 0),
+                {},
+            ]
+        )
+
+        # Place of the FADC's
+        for i in range(self.df[1]):  # Amount of Fadc's
+            blockdatalist.append(
+                [
+                    "AXLE_RACK_FADC",
+                    (0, 0 - 26.1 * i),
+                    {"SHEET": f"SEE SHEET R{self.sheet + i + 1:03d}"},
+                ]
+            )
+
+        # Placement of L ROW
+        lasti = 0
+        for i in range(self.df[0]):  # Amount of Axle counters
+            blockdatalist.append(["AXLE_RACK_L", (0, lasti), {"L": f"L{i + 1}"}])
+            lasti -= 2.85
+        blockdatalist.append(["AXLE_RACK_L_TERMINAL_END", (0, lasti), {}])
+        lasti -= 1
+        while lasti > -188:
+            blockdatalist.append(["AXLE_RACK_L_RAIL", (0, lasti), {}])
+            lasti -= 2.85
+
+        # Placment of M ROW
+        count = max(18, self.df[0])
+        mid: int = (
+            int(count - 3) // 2 if (count - 3) % 2 == 0 else int((count - 2) // 2)
+        )
+        # Start block
+        lasti = -3.2935
+        blockdatalist.append(["RACK_OP_TERMINAL_START", (122.7696, lasti), {}])
+        # Middle first part
+        for i in range(mid):
+            lasti = lasti - 2.5
+            blockdatalist.append(
+                [
+                    "RACK_OP_TERMINAL_MIDDLE",
+                    (122.7696, lasti),
+                    {},
+                ]
+            )
+        # Middle
+        lasti = lasti - 2.5
+        blockdatalist.append(
+            [
+                "RACK_OP_TERMINAL_MIDDLE_TEXT",
+                (122.7696, lasti),
+                {"TERMINALS": f"TERMINAL 1 TO TERMINAL {self.df[0] * 4}"},
+            ]
+        )
+        # Middle second part
+        for i in range(mid):
+            lasti = lasti - 2.5
+            blockdatalist.append(
+                [
+                    "RACK_OP_TERMINAL_MIDDLE",
+                    (122.7696, lasti),
+                    {},
+                ]
+            )
+        # End block
+        lasti -= 2.5
+        blockdatalist.append(
+            [
+                "RACK_OP_TERMINAL_END",
+                (122.7696, lasti),
+                {},
+            ]
+        )
+        lasti += 0.8
+        while lasti > -188:
+            blockdatalist.append(["AXLE_RACK_M_RAIL", (0, lasti), {}])
+            lasti -= 2.5
+
+        blocks.append(blockdatalist)
+        self.sheet += 1
+        return blocks
 
 
 ###############################################################################
@@ -2245,42 +2358,73 @@ class AxleMSheet:
 #############################################################################
 class DrawingRenderer:
     def __init__(self, template, output_dir: Path):
-        self.template = ez.readfile(template)
-        self.output_dir = output_dir
+        self.output_dir = Path(output_dir)
 
-    def render_sheets(self, blocks):
-        self.output_dir = Path(self.output_dir)
+        # Read the template once.
+        template_drawing = ez.readfile(template)
+
+        # Serialize it once and keep the DXF text in memory.
+        template_buffer = StringIO()
+        template_drawing.write(template_buffer)
+
+        self.template_data = template_buffer.getvalue()
+
+    def _new_drawing(self):
+        """
+        Create an independent drawing from the in-memory template.
+        """
+        return ez.read(StringIO(self.template_data))
+
+    def render_sheets(self, sheets):
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        for index, sheetblocks in enumerate(blocks):
-            drawing = copy.deepcopy(self.template)
-            psp = drawing.paperspace()
-            msp = drawing.modelspace()
-            for block in sheetblocks:
-                # block contains (block_str: str, placement:(int,int), attribute_defs: dict)
-                if "PSP" in block[0]:
-                    psp.add_auto_blockref(*block)
-                else:
-                    msp.add_auto_blockref(*block)
-            while insert := len(msp.query("INSERT")):
-                for insert in list(msp.query("INSERT")):
-                    insert.explode()
+        output_files = []
 
-            while insert := len(psp.query("INSERT")):
-                for insert in list(psp.query("INSERT")):
-                    insert.explode()
-            output_file = (
-                self.output_dir
-                / f"{sheetblocks[0][-1]['DocDate']}-{sheetblocks[0][-1]['BORDER_DOC_NAME']}-{sheetblocks[0][-1]['BORDER_SHEET']}-REV-{sheetblocks[0][-1]['BORDER_REV']}.dxf"
-            )
+        for sheet_blocks in sheets:
+            if not sheet_blocks:
+                continue
+
+            drawing = self._new_drawing()
+
+            modelspace = drawing.modelspace()
+            paperspace = drawing.paperspace()
+
+            for block_name, placement, attributes in sheet_blocks:
+                target_layout = paperspace if "PSP" in block_name else modelspace
+
+                block_reference = target_layout.add_blockref(
+                    block_name,
+                    placement,
+                )
+
+                block_reference.add_auto_attribs(attributes)
+
+            attributes = sheet_blocks[0][2]
+
+            output_file = self.output_dir / self._build_filename(attributes)
+
+            unused_blocks = list(blkrefs.find_unreferenced_blocks(drawing))
+            for block_name in unused_blocks:
+                drawing.blocks.delete_block(block_name, safe=False)
+
             drawing.saveas(output_file)
+            output_files.append(output_file)
+
+        return output_files
+
+    @staticmethod
+    def _build_filename(attributes):
+        return (
+            f"{attributes['DocDate']}-"
+            f"{attributes['BORDER_DOC_NAME']}-"
+            f"{attributes['BORDER_SHEET']}-"
+            f"REV-{attributes['BORDER_REV']}.dxf"
+        )
 
 
 if __name__ == "__main__":
     s = time.perf_counter()
     r_section = RSection(Path("templates/autobook.xlsx"), 2)
-    e = time.perf_counter()
-    print(f"Rsection dataframes generated: {e - s:0.2f}s")
 
     r_subsections = [
         r_section.rack,
@@ -2294,18 +2438,17 @@ if __name__ == "__main__":
         r_section.points,
         r_section.signals,
         r_section.strip,
+        r_section.axlecabinet,
         r_section.fadc,
         r_section.axlestrip,
         r_section.lstrip,
         r_section.mstrip,
     ]
-    s = time.perf_counter()
     renderer = DrawingRenderer(str("templates/Roptemplate.dxf"), Path("../out/"))
-    e = time.perf_counter()
-    print(f"DrawingRenderer set: {e - s:0.2f}s")
 
+    # renderer.render_sheets(r_section.axlecabinet.blocks)
     for i in r_subsections:
-        s = time.perf_counter()
         renderer.render_sheets(i.blocks)
-        e = time.perf_counter()
-        print(f"Drawing build time: {e - s:0.2f}s")
+
+    e = time.perf_counter()
+    pprint(f"Elapse Time: {e - s:0.2f}")
